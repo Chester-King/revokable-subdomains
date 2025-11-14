@@ -1,50 +1,87 @@
 # L2 ENS Registrar - Evolution
 
-## V0: Durin Basic Example (Current)
+## V1: First Custodial Attempt (Current)
 
-**Source:** Durin Framework Template
-**Status:** Non-custodial baseline
+**ENS Name:** septest2.eth
+**Network:** Base Sepolia
+**Registry:** `0xaa42515f3b51cb7ba06e88bddda95f0485da4db7`
+**Registrar:** `0xC44573F65192AEB53095E29dE971c0B89217e152`
+**Status:** ❌ BROKEN - revoke() doesn't work
 
 ### Architecture
 
 ```
-User Registration Flow:
-├─ User calls register(label, userAddress)
-├─ NFT minted to USER address
-├─ User owns the subdomain
-└─ User has full control
+Custodial Registration Flow:
+├─ Service calls register(label, userAddress)
+├─ NFT minted to nftOwner (service wallet 0x8299...)
+├─ Address resolution set to userAddress
+└─ Problem: Contract loses setAddr() permission after NFT mint
 ```
 
-### Key Features
+### What Changed from V0
 
-- Simple authorization model (`onlyAuthorized` modifier)
-- Users own their NFT subdomains
-- Basic availability checking (minimum 3 characters)
-- Multi-chain address resolution (ENSIP-11)
+**New Features:**
+- Added `nftOwner` parameter - service wallet that owns all NFTs
+- NFTs now minted to service wallet instead of user
+- Added kill switch (`globalKillSwitch`) for emergency stop
+- Added mass operations (`massRevoke()`)
+- Added tracking arrays (`registeredLabels[]`, `registered` mapping)
+- Comprehensive events for all operations
 
-### Characteristics
+**Architecture Goal:**
+- Service owns subdomain NFTs
+- Users get resolution rights only
+- Service can revoke permanently
 
-- **NFT Owner:** User (the person requesting the subdomain)
-- **Permission Model:** Standard ownership - whoever owns NFT controls it
-- **Use Case:** Decentralized naming (like traditional ENS)
+### The Bug Discovered
 
-### Why This Doesn't Work for Custodial Model
+**Problem:** `revoke()` function fails with "Unauthorized" error
 
-In a custodial service (like Twitter handles), the SERVICE should:
-- Own all subdomains
-- Be able to revoke at any time
-- Prevent users from modifying or restoring after revocation
+**Root Cause:**
+After `createSubnode()` mints the NFT to `nftOwner`, the L2Registry's permission system changes:
+- BEFORE mint: Contract can call `setAddr()` (initial permission)
+- AFTER mint: Only NFT owner can call `setAddr()`
+- Contract LOST permission to call `setAddr()`
 
-This basic model gives users full control, which is incompatible with a custodial service.
+**Impact:**
+- `register()` works ✅
+- `revoke()` FAILS ❌ - cannot clear addresses
+- Requires manual transactions from service wallet to revoke
+
+**Workaround:**
+Service wallet must directly call:
+```solidity
+registry.setAddr(node, coinType, bytes(""));  // Clear address
+```
+
+### Deployment Information
+
+- **Registry:** 0xaa42515f3b51cb7ba06e88bddda95f0485da4db7
+- **Registrar:** 0xC44573F65192AEB53095E29dE971c0B89217e152
+- **NFT Owner:** 0x8299caf68cB76c6A5139dDFB8D229F5A3F560Bf0 (service wallet)
+
+### Key Characteristics
+
+- **NFT Owner:** Service wallet (nftOwner parameter)
+- **Permission Model:** Standard ERC721 ownership
+- **Problem:** Contract can't revoke after NFT mint
+
+---
+
+## Evolution History
+
+### V0: Durin Basic Example
+- Non-custodial baseline
+- Users own NFTs
+- Template from Durin framework
+
+### V1: First Custodial Attempt (Current)
+- NFTs minted to service wallet
+- Added emergency features (kill switch, mass revoke)
+- **Bug:** revoke() fails - permission issue
 
 ---
 
 ## Next Steps
 
-The evolution of this code will show attempts to create a truly custodial model where:
-- Service owns all subdomain NFTs
-- Service can revoke permanently
-- Users get resolution rights only (address pointing)
-- Users cannot restore after revocation
-
-See future commits for how this problem was solved through iterative development.
+The next version will attempt to fix the permission bug by having the contract own the NFTs instead of an external wallet, hoping this will maintain permission to call `setAddr()`.
