@@ -1,70 +1,84 @@
 # L2 ENS Registrar - Evolution
 
-## V1: First Custodial Attempt (Current)
+## V2: Contract Ownership Attempt (Current)
 
-**ENS Name:** septest2.eth
+**ENS Name:** septest3.eth
 **Network:** Base Sepolia
-**Registry:** `0xaa42515f3b51cb7ba06e88bddda95f0485da4db7`
-**Registrar:** `0xC44573F65192AEB53095E29dE971c0B89217e152`
-**Status:** ❌ BROKEN - revoke() doesn't work
+**Registry:** `0x6b893d619c4b3f64bde958c957285838d5f86cfb`
+**Status:** ❌ BROKEN - register() doesn't work
 
 ### Architecture
 
 ```
-Custodial Registration Flow:
+Contract Ownership Flow:
 ├─ Service calls register(label, userAddress)
-├─ NFT minted to nftOwner (service wallet 0x8299...)
-├─ Address resolution set to userAddress
-└─ Problem: Contract loses setAddr() permission after NFT mint
+├─ NFT minted to address(this) (contract itself)
+├─ OpenZeppelin checks: Does contract implement IERC721Receiver?
+└─ ❌ FAILS: ERC721InvalidReceiver(0x6017...)
 ```
 
-### What Changed from V0
+### What Changed from V1
 
-**New Features:**
-- Added `nftOwner` parameter - service wallet that owns all NFTs
-- NFTs now minted to service wallet instead of user
-- Added kill switch (`globalKillSwitch`) for emergency stop
-- Added mass operations (`massRevoke()`)
-- Added tracking arrays (`registeredLabels[]`, `registered` mapping)
-- Comprehensive events for all operations
+**Key Change:**
+- Removed `nftOwner` parameter from constructor
+- NFTs now minted to `address(this)` (contract itself) instead of external wallet
+- Cleaner constructor (2 parameters instead of 3)
 
-**Architecture Goal:**
-- Service owns subdomain NFTs
-- Users get resolution rights only
-- Service can revoke permanently
+**Reasoning:**
+"If the contract owns the NFT, then the contract should have permission to call setAddr() on L2Registry. This should fix the V1 permission bug."
 
 ### The Bug Discovered
 
-**Problem:** `revoke()` function fails with "Unauthorized" error
+**Problem:** `register()` function fails with `ERC721InvalidReceiver(0x6017...)` error
 
 **Root Cause:**
-After `createSubnode()` mints the NFT to `nftOwner`, the L2Registry's permission system changes:
-- BEFORE mint: Contract can call `setAddr()` (initial permission)
-- AFTER mint: Only NFT owner can call `setAddr()`
-- Contract LOST permission to call `setAddr()`
+OpenZeppelin's ERC721 implementation has a safety feature in `_safeMint()`:
+- When minting to a contract address, it checks if the contract implements `onERC721Received()`
+- This prevents accidental token loss to contracts that can't handle NFTs
+- Our registrar contract doesn't implement `IERC721Receiver` interface
+- The `_safeMint()` call reverts before the NFT is even minted
+
+**Code Reference:**
+```solidity
+// Line 212 in register()
+registry.createSubnode(
+    registry.baseNode(),
+    label,
+    address(this),  // ← Contract address, triggers ERC721Receiver check
+    new bytes[](0)
+);
+// This fails because we don't implement onERC721Received()
+```
 
 **Impact:**
-- `register()` works ✅
-- `revoke()` FAILS ❌ - cannot clear addresses
-- Requires manual transactions from service wallet to revoke
+- `register()` FAILS ❌ - cannot create subdomains at all
+- Never got to test `revoke()` - couldn't get past registration
+- Worse than V1 (at least V1 could register)
 
-**Workaround:**
-Service wallet must directly call:
+**Solution Attempted But Not Pursued:**
+Could implement IERC721Receiver:
 ```solidity
-registry.setAddr(node, coinType, bytes(""));  // Clear address
+function onERC721Received(
+    address,
+    address,
+    uint256,
+    bytes memory
+) public pure returns (bytes4) {
+    return this.onERC721Received.selector;
+}
 ```
 
 ### Deployment Information
 
-- **Registry:** 0xaa42515f3b51cb7ba06e88bddda95f0485da4db7
-- **Registrar:** 0xC44573F65192AEB53095E29dE971c0B89217e152
-- **NFT Owner:** 0x8299caf68cB76c6A5139dDFB8D229F5A3F560Bf0 (service wallet)
+- **Registry:** 0x6b893d619c4b3f64bde958c957285838d5f86cfb
+- **Status:** Never fully deployed (failed in testing)
+- **NFT Owner:** Would be contract (address(this)) if it worked
 
 ### Key Characteristics
 
-- **NFT Owner:** Service wallet (nftOwner parameter)
-- **Permission Model:** Standard ERC721 ownership
-- **Problem:** Contract can't revoke after NFT mint
+- **NFT Owner:** Contract itself (address(this))
+- **Permission Model:** Contract ownership = contract permission (theory)
+- **Problem:** Can't receive NFTs without IERC721Receiver implementation
 
 ---
 
@@ -75,13 +89,21 @@ registry.setAddr(node, coinType, bytes(""));  // Clear address
 - Users own NFTs
 - Template from Durin framework
 
-### V1: First Custodial Attempt (Current)
+### V1: First Custodial Attempt
 - NFTs minted to service wallet
-- Added emergency features (kill switch, mass revoke)
-- **Bug:** revoke() fails - permission issue
+- **Bug:** revoke() fails - permission issue after NFT mint
+
+### V2: Contract Ownership Attempt (Current)
+- NFTs minted to contract itself
+- **Bug:** register() fails - ERC721InvalidReceiver error
+- Never deployed to production
 
 ---
 
 ## Next Steps
 
-The next version will attempt to fix the permission bug by having the contract own the NFTs instead of an external wallet, hoping this will maintain permission to call `setAddr()`.
+After failing with contract ownership, the next version will take a different approach:
+- Discovered L2Registry has a `registrars` mapping for approved registrars
+- Registrar permission is checked BEFORE NFT ownership
+- Hybrid model: Service wallet owns NFTs + Contract is approved registrar
+- This gives contract permanent `setAddr()` permission regardless of NFT ownership

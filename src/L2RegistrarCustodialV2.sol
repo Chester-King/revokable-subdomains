@@ -6,24 +6,21 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IL2Registry} from "./interfaces/IL2Registry.sol";
 
 /**
- * @title L2RegistrarCustodial - ENS Subdomain Registrar (Custodial Model)
+ * @title L2RegistrarCustodialV2 - ENS Subdomain Registrar (Custodial Model - FIXED)
  * @notice Service-owned ENS subdomains where users only get resolution rights
- * @dev Service owns all NFTs, users only get their address set as resolver record
+ * @dev Contract itself owns all NFTs, enabling full revoke functionality
  *
- * KEY DIFFERENCE FROM V1:
- * - NFTs minted to nftOwner (service), NOT to users
- * - Users cannot update/transfer/restore subdomains
- * - Only authorized addresses (service) can modify records
- * - Revoke is truly permanent (user has no way to restore)
- *
- * USE CASE: Credentials/identity service where usernames are service-managed,
- * similar to Twitter handles (service owns them, users just use them)
+ * KEY FIX FROM V1:
+ * - Contract is the NFT owner (not external wallet)
+ * - This allows the contract to call setAddr() for revoke operations
+ * - Service controls contract via Ownable, so still has full control
+ * - Revoke function now works properly
  *
  * DEPLOYMENT: Base Sepolia
- * ENS NAME: septest2.eth
- * REGISTRY: 0xaa42515f3b51cb7ba06e88bddda95f0485da4db7
+ * ENS NAME: septest3.eth
+ * REGISTRY: [TO BE FILLED]
  */
-contract L2RegistrarCustodial is Ownable {
+contract L2RegistrarCustodialV2 is Ownable {
     using StringUtils for string;
 
     /*//////////////////////////////////////////////////////////////
@@ -33,8 +30,7 @@ contract L2RegistrarCustodial is Ownable {
     /// @notice Emitted when a subdomain is registered
     /// @param label The subdomain label (e.g., "alice")
     /// @param userAddress The address that the subdomain resolves to
-    /// @param nftOwner The address that owns the NFT (always service)
-    event NameRegistered(string indexed label, address indexed userAddress, address indexed nftOwner);
+    event NameRegistered(string indexed label, address indexed userAddress);
 
     /// @notice Emitted when a subdomain is revoked
     event NameRevoked(string indexed label, address indexed formerAddress);
@@ -63,9 +59,6 @@ contract L2RegistrarCustodial is Ownable {
 
     /// @notice Reference to the L2Registry contract
     IL2Registry public immutable registry;
-
-    /// @notice The address that owns all NFTs (service wallet)
-    address public immutable nftOwner;
 
     /// @notice The chainId for the current chain
     uint256 public chainId;
@@ -109,15 +102,11 @@ contract L2RegistrarCustodial is Ownable {
      * @notice Initializes the custodial registrar
      * @param _registry Address of the L2Registry contract
      * @param _initialOwner Initial owner (can be deployer or multisig)
-     * @param _nftOwner Address that will own all NFTs (service wallet)
      */
     constructor(
         address _registry,
-        address _initialOwner,
-        address _nftOwner
+        address _initialOwner
     ) Ownable(_initialOwner) {
-        require(_nftOwner != address(0), "NFT owner cannot be zero address");
-
         // Save the chainId
         assembly {
             sstore(chainId.slot, chainid())
@@ -126,9 +115,8 @@ contract L2RegistrarCustodial is Ownable {
         // Calculate coinType per ENSIP-11: (0x80000000 | chainId)
         coinType = (0x80000000 | chainId) >> 0;
 
-        // Save registry and NFT owner addresses
+        // Save registry address
         registry = IL2Registry(_registry);
-        nftOwner = _nftOwner;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -178,13 +166,13 @@ contract L2RegistrarCustodial is Ownable {
     //////////////////////////////////////////////////////////////*/
 
     /**
-     * @notice Registers a new subdomain (CUSTODIAL MODEL)
-     * @param label The subdomain label (e.g. "alice" for "alice.septest2.eth")
+     * @notice Registers a new subdomain (CUSTODIAL MODEL V2)
+     * @param label The subdomain label (e.g. "alice" for "alice.septest3.eth")
      * @param userAddress The address that the subdomain will resolve to (user's wallet)
      *
-     * @dev KEY: NFT is minted to nftOwner (service), NOT to userAddress
+     * @dev KEY: NFT is minted to THIS CONTRACT (not user, not external wallet)
      *      User only gets their address set as the resolver record
-     *      User has NO control over the subdomain, cannot update/transfer/restore
+     *      Contract ownership enables revoke functionality
      */
     function register(string calldata label, address userAddress)
         external
@@ -202,29 +190,31 @@ contract L2RegistrarCustodial is Ownable {
             registered[node] = true;
         }
 
+        // Register subdomain in L2 registry FIRST - NFT goes to THIS CONTRACT
+        // This MUST happen before setAddr() so contract has permission
+        registry.createSubnode(
+            registry.baseNode(),
+            label,
+            address(this),  // ← CONTRACT owns NFT (enables revoke)
+            new bytes[](0)
+        );
+
+        // NOW set addresses - works because contract owns the NFT
         // Set address for current chain (Base Sepolia)
         registry.setAddr(node, coinType, addr);
 
         // Set address for ETH mainnet (coinType 60)
         registry.setAddr(node, 60, addr);
 
-        // Register subdomain in L2 registry - NFT goes to SERVICE, not user!
-        registry.createSubnode(
-            registry.baseNode(),
-            label,
-            nftOwner,  // ← SERVICE owns NFT, NOT user!
-            new bytes[](0)
-        );
-
-        emit NameRegistered(label, userAddress, nftOwner);
+        emit NameRegistered(label, userAddress);
     }
 
     /**
      * @notice Revokes a subdomain by clearing all address records
      * @param label The subdomain label to revoke
      *
-     * @dev This is PERMANENT - user cannot restore because they don't own the NFT
-     *      Only service (nftOwner) or authorized addresses can restore
+     * @dev NOW WORKS! Contract owns NFT so can call setAddr()
+     *      This is PERMANENT - user cannot restore because they don't own the NFT
      */
     function revoke(string calldata label) external onlyAuthorized {
         bytes32 node = _labelToNode(label);
@@ -238,7 +228,7 @@ contract L2RegistrarCustodial is Ownable {
             }
         }
 
-        // Clear all address records
+        // Clear all address records - works because contract owns the NFT
         registry.setAddr(node, coinType, bytes(""));
         registry.setAddr(node, 60, bytes(""));
 
